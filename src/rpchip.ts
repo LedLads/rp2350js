@@ -39,6 +39,12 @@ export interface IRPChip {
   gpioInputValueHasBeenSet(index: number): void;
   /** Called when a PIO state machine is enabled or disabled. */
   updatePioActiveLists(): void;
+  /**
+   * Called before anything outside of the PIO cycles looks at or changes the state machines,
+   * as they can be behind (RP2350Options.pioSkipIdle): all of them, or only one.
+   */
+  catchUpPios(): void;
+  catchUpPio(pio: number, machine: number): void;
 
   readonly pio: Array<RPPIO>;
 

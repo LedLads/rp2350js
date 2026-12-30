@@ -130,6 +130,10 @@ const RESETS_USBCTRL = 1 << 28;
 /** Architecture selection for the two processor sockets on RP2350. */
 export type CoreArch = 'riscv' | 'arm';
 
+// How far ahead stepPiosSkipping() looks for the next cycle with a state machine to step: more
+// than a machine is ever idle for.
+const PIO_LOOK_AGAIN = 1 << 30;
+
 /** Constructor options for {@link RP2350}. */
 export interface RP2350Options {
   /**
@@ -156,6 +160,13 @@ export interface RP2350Options {
    * status write durations instead of completing them at once. Off by default.
    */
   flashBusyTiming?: boolean;
+  /**
+   * Steps a PIO state machine only in cycles in which it does something, and makes up for the
+   * others at once: a delay, a wait for a flag or a FIFO, and `jmp x--` to itself. Nothing
+   * else changes, neither results nor times, but the fields of the state machines are
+   * behind until a register of the PIO is accessed or catchUpPios() is called. Off by default.
+   */
+  pioSkipIdle?: boolean;
 }
 
 export class RP2350 implements IRPChip {
@@ -449,12 +460,19 @@ export class RP2350 implements IRPChip {
   // Set while an instruction fetch runs through xipAccess().
   private xipFetching = false;
 
+  /** Idle state machines are skipped (RP2350Options.pioSkipIdle). */
+  readonly pioSkipIdle: boolean;
+  // Only for that: the PIO cycles so far, and the first one in which a machine has to be stepped.
+  private pioNow: Int53 = 0;
+  private pioNextStep: Int53 = 0;
+
   constructor(options: RP2350Options = {}) {
     this.xipQmi.ioQspi = this.ioQspi; // QMI tracks the bootrom's bitbanged SS chip-select
     this.xipQmi.xipCache = this.xipCtrl;
     this.xipTiming = options.xipTiming ?? false;
     this.xipChargeCores = this.xipTiming;
     this.xipQmi.flashBusyTiming = options.flashBusyTiming ?? false;
+    this.pioSkipIdle = options.pioSkipIdle ?? false;
     this.coreArch = options.coreArch ?? 'riscv';
     this.isArmCore = this.coreArch === 'arm';
     if (this.isArmCore) {
@@ -1214,7 +1232,35 @@ export class RP2350 implements IRPChip {
   readonly pioActivePios = new Array<RPPIO>(3);
   pioActivePioCount = 0;
 
+  catchUpPio(pio: number, machine: number) {
+    if (this.pioSkipIdle) this.catchUpMachine(this.pio[pio].machines[machine]);
+  }
+
+  private catchUpMachine(machine: StateMachine) {
+    if (machine.nextStep < 0) return;
+    // In stepPiosSkipping() a machine can be one cycle ahead
+    if (machine.cyclesDone < this.pioNow) {
+      machine.skip(this.pioNow - machine.cyclesDone);
+      machine.cyclesDone = this.pioNow;
+    }
+    machine.nextStep = machine.cyclesDone;
+    this.pioNextStep = this.pioNow;
+  }
+
+  catchUpPios() {
+    if (!this.pioSkipIdle) return;
+    for (let i = 0; i < this.pioActiveSmCount; i++) {
+      this.catchUpMachine(this.pioActiveSms[i]);
+    }
+  }
+
   updatePioActiveLists() {
+    if (this.pioSkipIdle) {
+      this.catchUpPios();
+      for (let i = 0; i < this.pioActiveSmCount; i++) {
+        this.pioActiveSms[i].nextStep = -1;
+      }
+    }
     let smCount = 0;
     let pioCount = 0;
     for (const pio of this.pio) {
@@ -1225,7 +1271,11 @@ export class RP2350 implements IRPChip {
         // replays every cycle, in write priority order
         for (let i = 0; i < 4; i++) {
           if (pio.machinesActive & (1 << i)) {
-            this.pioActiveSms[smCount] = pio.machines[i];
+            const machine = pio.machines[i];
+            // One that was not active has nothing to make up for
+            if (machine.cyclesDone < this.pioNow) machine.cyclesDone = this.pioNow;
+            machine.nextStep = machine.cyclesDone;
+            this.pioActiveSms[smCount] = machine;
             smCount++;
           }
         }
@@ -1233,6 +1283,7 @@ export class RP2350 implements IRPChip {
     }
     this.pioActiveSmCount = smCount;
     this.pioActivePioCount = pioCount;
+    this.pioNextStep = this.pioNow;
   }
 
   // Split from stepThings to keep the "no PIO running" path cheap.
@@ -1263,6 +1314,53 @@ export class RP2350 implements IRPChip {
     }
   }
 
+  /** stepPios() for pioSkipIdle: the same, but only cycles in which a machine has to be stepped. */
+  private stepPiosSkipping(end: Int53) {
+    const pio0 = this.pio[0];
+    const pio1 = this.pio[1];
+    const pio2 = this.pio[2];
+    pio0.irqDeferred = true;
+    pio1.irqDeferred = true;
+    pio2.irqDeferred = true;
+    while (this.pioNextStep < end) {
+      const now: Int53 = this.pioNextStep;
+      this.pioNow = now;
+      this.pioNextStep = end + PIO_LOOK_AGAIN;
+      for (let i = 0; i < this.pioActiveSmCount; i++) {
+        const machine = this.pioActiveSms[i];
+        if (machine.nextStep <= now) {
+          if (machine.cyclesDone < now) machine.skip(now - machine.cyclesDone);
+          machine.cyclesDone = now; // before step(), which can cause catchUpPios()
+          machine.step();
+          machine.cyclesDone = now + 1;
+          machine.nextStep = machine.cyclesDone + machine.idleCycles();
+        }
+        if (machine.nextStep < this.pioNextStep) this.pioNextStep = machine.nextStep;
+      }
+      for (let i = 0; i < this.pioActivePioCount; i++) {
+        this.pioActivePios[i].checkChangedPins();
+      }
+      if (pio0.irqNext | pio1.irqNext | pio2.irqNext) {
+        this.applyPioIrqs();
+        for (let i = 0; i < this.pioActiveSmCount; i++) {
+          const machine = this.pioActiveSms[i];
+          if (machine.waiting && machine.waitType === WaitType.IRQ) {
+            machine.nextStep = machine.cyclesDone;
+            this.pioNextStep = now + 1;
+          }
+        }
+      }
+    }
+    this.pioNow = end;
+    pio0.irqDeferred = false;
+    pio1.irqDeferred = false;
+    pio2.irqDeferred = false;
+    if (pio0.irqNext | pio1.irqNext | pio2.irqNext) {
+      this.catchUpPios();
+      this.applyPioIrqs();
+    }
+  }
+
   private applyPioIrqs() {
     for (let i = 0; i < 3; i++) {
       if (this.pio[i].irqNext) this.pio[i].applyIrqNext();
@@ -1271,7 +1369,16 @@ export class RP2350 implements IRPChip {
 
   stepThings(cycles: number) {
     if (this.pioActiveSmCount) {
-      this.stepPios(cycles);
+      if (this.pioSkipIdle) {
+        const end: Int53 = this.pioNow + cycles;
+        if (this.pioNextStep < end) {
+          this.stepPiosSkipping(end);
+        } else {
+          this.pioNow = end;
+        }
+      } else {
+        this.stepPios(cycles);
+      }
     }
     // Float64, not plain `number`: nanos-per-cycle is fractional for any clkSys that
     // doesn't divide 1e9 (150MHz → 6.667), and int32_t would truncate it, running the
@@ -1413,6 +1520,7 @@ export class RP2350 implements IRPChip {
   // memory images. Everything mutable is saved except construction wiring, host
   // hooks and the two derived caches rebuilt above (savestate-coverage.spec.ts checks).
   transferState(s: SaveStateStream) {
+    this.catchUpPios();
     this.clkSys = s.i32(this.clkSys);
     this.clkPeri = s.i32(this.clkPeri);
     this.currentCore = s.i32(this.currentCore);

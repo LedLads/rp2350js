@@ -2,6 +2,7 @@ import { IRPChip } from '../rpchip';
 import { FIFO } from '../utils/fifo';
 import { BasePeripheral, Peripheral } from './peripheral';
 import { SaveStateStream } from '../utils/save-state';
+import { Int53 } from '../utils/types';
 import {
   controlNeighbourPios,
   isRp2350Register,
@@ -83,6 +84,12 @@ const EXECCTRL_INLINE_OUT_EN = 1 << 18;
 const EXECCTRL_SIDE_PINDIR = 1 << 29;
 const EXECCTRL_SIDE_EN = 1 << 30;
 const EXECCTRL_EXEC_STALLED = 1 << 31;
+
+// What idleCycles() says when only something else can end the wait. The machine is looked at
+// again after that many cycles, which changes nothing.
+const PIO_IDLE_FOREVER = 0x3fffffff;
+// The instruction jmp x--, with the target in bits 4:0 and no delay or side-set
+const JMP_X_DEC = 0b010 << 5;
 
 export enum WaitType {
   None,
@@ -188,6 +195,11 @@ export class StateMachine<ChipType extends IRPChip = IRPChip> {
       this.pio.fdebug |= FDEBUG_TXOVER << this.index;
       return;
     }
+    if (this.waiting) {
+      this.rpchip.catchUpPios(); // checkWait() can clear a flag that others wait for
+    } else if (this.remainingDelay === 0) {
+      this.rpchip.catchUpPio(this.pio.index, this.index); // but data does not shorten a delay
+    }
     this.txFIFO.push(value);
     this.updateFifoStat();
     this.checkWait();
@@ -201,6 +213,7 @@ export class StateMachine<ChipType extends IRPChip = IRPChip> {
       this.pio.fdebug |= FDEBUG_RXUNDER << this.index;
       return 0;
     }
+    this.rpchip.catchUpPio(this.pio.index, this.index);
     const result = this.rxFIFO.pull();
     this.updateFifoStat();
     this.checkWait();
@@ -783,15 +796,19 @@ export class StateMachine<ChipType extends IRPChip = IRPChip> {
     }
   }
 
-  // With autopull the OSR is refilled as soon as it is empty and the TX FIFO has data, at the
-  // end of the cycle that emptied it, rather than at the next OUT (RP2350A).
-  autoPullRefill() {
-    if (
-      this.shiftCtrl & SHIFTCTRL_AUTOPULL &&
+  private get refillDue(): boolean {
+    return (
+      (this.shiftCtrl & SHIFTCTRL_AUTOPULL) !== 0 &&
       !this.waiting &&
       this.outputShiftCount >= this.pullThreshold &&
       !this.txFIFO.empty
-    ) {
+    );
+  }
+
+  // With autopull the OSR is refilled as soon as it is empty and the TX FIFO has data, at the
+  // end of the cycle that emptied it, rather than at the next OUT (RP2350A).
+  autoPullRefill() {
+    if (this.refillDue) {
       this.outputShiftCount = 0;
       this.outputShiftReg = this.txFIFO.pull();
       this.onTxPull();
@@ -856,6 +873,67 @@ export class StateMachine<ChipType extends IRPChip = IRPChip> {
     this.waitIndex = index;
     this.waitDelay = -1;
     this.waitTargetPio = targetPio ?? this.pio;
+  }
+
+  // For RP2350Options.pioSkipIdle, in cycles of the chip's pioNow: the machine has done all
+  // cycles before `cyclesDone`, and does nothing but count in those before `nextStep`, which is
+  // -1 for one that the chip does not step.
+  cyclesDone: Int53 = 0;
+  nextStep: Int53 = -1;
+
+  /**
+   * The number of cycles from now on in which the machine only counts down a delay or `jmp x--`
+   * to itself, or waits for something that it cannot do itself: skip() makes up for all of them.
+   * Too few is never wrong.
+   */
+  idleCycles(): number {
+    if (!this._enabled || this.stickyActive || this.clockDiv !== 256) return 0;
+    if (this.remainingDelay > 0) return this.remainingDelay;
+    if (this.waiting) {
+      switch (this.waitType) {
+        case WaitType.IRQ:
+          return !!(this.waitTargetPio.irq & (1 << this.waitIndex)) === this.waitPolarity
+            ? 0
+            : PIO_IDLE_FOREVER;
+        case WaitType.Out:
+        case WaitType.txFIFO:
+          return this.txFIFO.empty ? PIO_IDLE_FOREVER : 0;
+        case WaitType.rxFIFO:
+          return this.rxFIFO.full ? PIO_IDLE_FOREVER : 0;
+      }
+      return 0; // the pins are not watched
+    }
+    const next = this.nextPC & 0x1f;
+    if (
+      this.pio.instructions[next] === (JMP_X_DEC | next) &&
+      this.x > 0 &&
+      this.sidesetCount === 0 &&
+      !this.execValid &&
+      !this.refillDue
+    ) {
+      return this.x < PIO_IDLE_FOREVER ? this.x : PIO_IDLE_FOREVER;
+    }
+    return 0;
+  }
+
+  /** The same as `count` calls of step(), which must not be more than idleCycles(). */
+  skip(count: number) {
+    if (this.remainingDelay > 0) {
+      this.cycles += count;
+      this.remainingDelay -= count;
+    } else if (this.waiting) {
+      this.cycles += 2 * count;
+      if (this.waitType === WaitType.rxFIFO) {
+        this.pio.fdebug |= FDEBUG_RXSTALL << this.index;
+      } else if (this.waitType !== WaitType.IRQ) {
+        this.pio.fdebug |= FDEBUG_TXSTALL << this.index;
+      }
+    } else {
+      this.cycles += count;
+      this.x -= count;
+      this.pc = this.nextPC & 0x1f;
+      this.nextPC = this.pc;
+    }
   }
 
   /** One system clock cycle: the sticky write, then the machine if it is enabled. */
@@ -1374,6 +1452,7 @@ export class RPPIO<ChipType extends IRPChip = IRPChip>
 
   /** Resets the block; the instruction memory keeps its contents (measured on an RP2350A). */
   reset() {
+    this.rpchip.catchUpPios();
     for (const machine of this.machines) {
       machine.reset();
     }
@@ -1450,6 +1529,7 @@ export class RPPIO<ChipType extends IRPChip = IRPChip>
   }
 
   readUint32(offset: number) {
+    this.rpchip.catchUpPios();
     if (!this.isRp2040 && isRp2350Register(offset)) {
       return readRp2350Register(this, offset);
     }
@@ -1531,6 +1611,8 @@ export class RPPIO<ChipType extends IRPChip = IRPChip>
   }
 
   writeUint32(offset: number, value: number) {
+    // Data for a machine concerns only that one: see writeFIFO()
+    if (offset < TXF0 || offset > TXF3) this.rpchip.catchUpPios();
     if (!this.isRp2040 && isRp2350Register(offset)) {
       writeRp2350Register(this, offset, value);
       return;
