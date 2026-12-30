@@ -10,11 +10,14 @@ export class RP2350SysInfo<ChipType extends IRPChip = IRPChip>
   extends BasePeripheral<ChipType>
   implements Peripheral
 {
+  /** Of CHIP_ID: 2 for stepping A2, 3 for A3 and A4 (which only differ in the bootrom). */
+  revision = 3;
+
   readUint32(offset: number) {
-    // All the values here were verified against the silicon
+    // All the values here were verified against the silicon, of an A2 except for the revision
     switch (offset) {
       case CHIP_ID:
-        return 0x20004927;
+        return (this.revision << 28) | 0x4927;
 
       case PACKAGE_SEL:
         return 0x00000000; // QFN80

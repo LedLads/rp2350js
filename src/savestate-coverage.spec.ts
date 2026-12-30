@@ -186,6 +186,7 @@ const EXEMPT: Record<string, string> = {
   // Saved by SimulationClock.transferState() through the alarm registry.
   ClockAlarm: 'alarm state is saved by its clock',
   RP2350OTPData: 'read-only window onto RP2350OTP.fuse',
+  RP2350SysInfo: 'only the silicon revision, which the host may choose once',
   RP2350HSTXFifo: 'the registers of the FIFO, which is RP2350HSTX state',
   RP2350XIPAux: 'window onto the FIFOs of RP2350XIPCache and RPXIPQMI',
   InterpolatorConfig: 'scratch, re-decoded from ctrl before every use',
@@ -284,6 +285,8 @@ const CONSTANT_FIELDS: Record<string, string[]> = {
   RPPIO: ['runTimer', 'irqDeferred', 'irqNext'],
   // Board wiring the host sets once (per-board crystal), not runtime state.
   RP2040: ['xoscFreq', 'roscFreq'],
+  // The silicon revision, a choice of the host.
+  RP2350SysInfo: ['revision'],
   // xipChargeCores only drops during stepThings and otherwise equals xipTiming, a
   // constructor option; xipFetching is set only while one instruction fetch runs;
   // watchdogResetPending and coreResetPending are set and consumed within one step.

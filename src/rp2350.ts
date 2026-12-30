@@ -360,6 +360,8 @@ export class RP2350 implements IRPChip {
   private readonly xipCtrl = new RP2350XIPCache(this, 'XIP_CTRL_BASE');
   private readonly timer0 = new RPTimer(this, 'TIMER0_BASE', IRQ2350.TIMER0_IRQ_0);
   private readonly timer1 = new RPTimer(this, 'TIMER1_BASE', IRQ2350.TIMER1_IRQ_0);
+  /** Its `revision` is the one of the bundled bootrom; set it when loading a bootrom of an A2. */
+  readonly sysInfo = new RP2350SysInfo(this, 'SYSINFO_BASE');
   private readonly clocks = new RPClocks(this, 'CLOCKS_BASE');
   private readonly psm = new RP2350PSM(this, 'PSM_BASE');
   private readonly resets = new RPReset(this, 'RESETS_BASE');
@@ -374,7 +376,7 @@ export class RP2350 implements IRPChip {
   private readonly powman = new RP2350POWMAN(this, 'POWMAN_BASE');
 
   readonly peripherals: { [index: number]: Peripheral } = {
-    0x40000: new RP2350SysInfo(this, 'SYSINFO_BASE'),
+    0x40000: this.sysInfo,
     0x40008: new RP2350SysCfg(this, 'SYSCFG'),
     0x40010: this.clocks,
     0x40018: this.psm,
