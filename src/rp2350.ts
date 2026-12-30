@@ -959,6 +959,18 @@ export class RP2350 implements IRPChip {
     }
   }
 
+  /** Writes only the bytes in `mask` of a word in a byte-addressable peripheral. */
+  private writeByteLanes(peripheral: Peripheral, address: Uint32, value: number, mask: number) {
+    const atomicType = (address & 0x3000) >> 12;
+    const offset = address & 0xfff;
+    if (atomicType) {
+      // The other bytes are 0, which leaves them alone in all three aliases
+      peripheral.writeUint32Atomic(offset, value & mask, atomicType);
+    } else {
+      peripheral.writeUint32(offset, (peripheral.readUint32(offset) & ~mask) | (value & mask));
+    }
+  }
+
   writeUint8(address: Uint32, value: Uint32) {
     if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
       this.sram[address - RAM_START_ADDRESS] = value;
@@ -980,12 +992,7 @@ export class RP2350 implements IRPChip {
     if (peripheral) {
       const shift = (address & 0x3) << 3;
       if (peripheral.byteAddressable()) {
-        const offset = alignedAddress & 0x3fff;
-        const originalValue = peripheral.readUint32(offset);
-        peripheral.writeUint32(
-          offset,
-          (originalValue & ~(0xff << shift)) | ((value & 0xff) << shift)
-        );
+        this.writeByteLanes(peripheral, alignedAddress, value << shift, 0xff << shift);
         return;
       }
       const atomicType = (alignedAddress & 0x3000) >> 12;
@@ -1025,12 +1032,7 @@ export class RP2350 implements IRPChip {
     if (peripheral) {
       const shift = (address & 0x3) << 3;
       if (peripheral.byteAddressable()) {
-        const offset = alignedAddress & 0x3fff;
-        const originalValue = peripheral.readUint32(offset);
-        peripheral.writeUint32(
-          offset,
-          (originalValue & ~(0xffff << shift)) | ((value & 0xffff) << shift)
-        );
+        this.writeByteLanes(peripheral, alignedAddress, value << shift, 0xffff << shift);
         return;
       }
       const atomicType = (alignedAddress & 0x3000) >> 12;
