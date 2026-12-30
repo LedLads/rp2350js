@@ -1520,12 +1520,13 @@ export class RPPIO<ChipType extends IRPChip = IRPChip>
     );
   }
 
+  // Asked for with every word that a FIFO moves, so intRaw is left out if nothing is enabled
   get irq0IntStatus() {
-    return (this.intRaw & this.irq0IntEnable) | this.irq0IntForce;
+    return this.irq0IntForce | (this.irq0IntEnable ? this.intRaw & this.irq0IntEnable : 0);
   }
 
   get irq1IntStatus() {
-    return (this.intRaw & this.irq1IntEnable) | this.irq1IntForce;
+    return this.irq1IntForce | (this.irq1IntEnable ? this.intRaw & this.irq1IntEnable : 0);
   }
 
   readUint32(offset: number) {

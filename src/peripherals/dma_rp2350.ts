@@ -124,6 +124,7 @@ const BSWAP = 1 << 24;
 const IRQ_QUIET = 1 << 23;
 const TREQ_SEL_MASK = 0x3f;
 const TREQ_SEL_SHIFT = 17;
+const TREQ_VALUES = TREQ_SEL_MASK + 1;
 const CHAIN_TO_MASK = 0xf;
 const CHAIN_TO_SHIFT = 13;
 const RING_SEL = 1 << 12;
@@ -235,7 +236,7 @@ export class RP2350DMAChannel<ChipType extends IRPChip = IRPChip> implements Ala
   private ticksTaken: Float64 = 0;
   private transCountReload = 0;
   private transMode = 0;
-  private treqValue = 0;
+  private treqSelected = 0;
   private dataSize = 1;
   private transferKind = TransferKind.Direct8;
   private chainTo = 0;
@@ -249,7 +250,7 @@ export class RP2350DMAChannel<ChipType extends IRPChip = IRPChip> implements Ala
   private lastReadWord = -1;
   private lastWriteWord = -1;
   /** A transfer is scheduled (waiting for its time or for the engine). */
-  private pending = false;
+  private transferPending = false;
   /** CHAN_ABORT was written and the sequence has not ended yet. */
   aborting = false;
   /** When it ends, in nanoseconds of simulated time. */
@@ -334,6 +335,26 @@ export class RP2350DMAChannel<ChipType extends IRPChip = IRPChip> implements Ala
     if (this.waiting && !this.pending) {
       this.scheduleTransfer();
     }
+  }
+
+  private get treqValue() {
+    return this.treqSelected;
+  }
+
+  private set treqValue(treq: number) {
+    this.dma.selectedBy[this.treqSelected] &= ~(1 << this.index);
+    this.dma.selectedBy[treq] |= 1 << this.index;
+    this.treqSelected = treq;
+  }
+
+  private get pending() {
+    return this.transferPending;
+  }
+
+  private set pending(value: boolean) {
+    this.transferPending = value;
+    if (value) this.dma.pendingChannels |= 1 << this.index;
+    else this.dma.pendingChannels &= ~(1 << this.index);
   }
 
   get highPriority() {
@@ -758,6 +779,10 @@ export class RP2350DMA<ChipType extends IRPChip = IRPChip>
   extends BasePeripheral<ChipType>
   implements Peripheral
 {
+  /** The channels that select each TREQ value, and those with a transfer scheduled, as bits. */
+  readonly selectedBy = new Uint32Array(TREQ_VALUES);
+  pendingChannels = 0;
+
   readonly channels: Array<RP2350DMAChannel> = Array(CHANNEL_COUNT)
     .fill(0)
     .map((v, i) => new RP2350DMAChannel(this, this.rpchip, i));
@@ -844,7 +869,10 @@ export class RP2350DMA<ChipType extends IRPChip = IRPChip>
     const limit: Float64 = now + DMA_TIME_EPSILON;
     let high = 0;
     let normal = 0;
-    for (const other of this.channels) {
+    let left = this.pendingChannels | (1 << channel.index);
+    while (left) {
+      const other = this.channels[31 - Math.clz32(left)];
+      left ^= 1 << other.index;
       if (other.index === channel.index || (other.isPending && other.pendingAt <= limit)) {
         if (other.highPriority) high |= 1 << other.index;
         else normal |= 1 << other.index;
@@ -1008,10 +1036,11 @@ export class RP2350DMA<ChipType extends IRPChip = IRPChip>
 
   /** Sends requests to every channel that selects this source (see countsRequests2350). */
   requestDREQ(dreqChannel: DREQChannel2350, count: number) {
-    for (const channel of this.channels) {
-      if (channel.treq === dreqChannel) {
-        channel.request(count);
-      }
+    let left = this.selectedBy[dreqChannel];
+    while (left) {
+      const lowest = left & -left;
+      left ^= lowest;
+      this.channels[31 - Math.clz32(lowest)].request(count);
     }
   }
 

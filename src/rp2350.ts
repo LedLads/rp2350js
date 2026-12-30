@@ -366,6 +366,7 @@ export class RP2350 implements IRPChip {
     this.clockListeners.push(listener);
   }
 
+  private readonly ioBank0 = new RP2350IO(this, 'IO_BANK0_BASE');
   private readonly ioQspi = new RPIOQSPI(this, 'IO_QSPI_BASE');
   readonly xipQmi = new RPXIPQMI(this, 'XIP_QMI_BASE');
   private readonly xipCtrl = new RP2350XIPCache(this, 'XIP_CTRL_BASE');
@@ -392,7 +393,7 @@ export class RP2350 implements IRPChip {
     0x40010: this.clocks,
     0x40018: this.psm,
     0x40020: this.resets,
-    0x40028: new RP2350IO(this, 'IO_BANK0_BASE'),
+    0x40028: this.ioBank0,
     0x40030: this.ioQspi,
     0x40038: this.padsBank0,
     0x40040: this.padsQspi,
@@ -1209,16 +1210,16 @@ export class RP2350 implements IRPChip {
     if (this.gpio[index].functionSelect === FUNCTION_PWM) {
       this.pwm.gpioOnInput(index);
     }
-    for (const pio of this.pio) {
-      for (const machine of pio.machines) {
-        if (
-          machine.enabled &&
-          machine.waiting &&
-          machine.waitType === WaitType.Pin &&
-          machine.waitIndex === index
-        ) {
-          machine.checkWait();
-        }
+    // These are all that are enabled, in the order of their numbers
+    for (let i = 0; i < this.pioActiveSmCount; i++) {
+      const machine = this.pioActiveSms[i];
+      if (
+        machine.enabled &&
+        machine.waiting &&
+        machine.waitType === WaitType.Pin &&
+        machine.waitIndex === index
+      ) {
+        machine.checkWait();
       }
     }
   }
@@ -1239,12 +1240,15 @@ export class RP2350 implements IRPChip {
   updateIOInterrupt() {
     let proc0 = false;
     let proc1 = false;
-    for (const pin of this.gpio) {
-      if (pin.rawInterrupt) {
-        proc0 = true;
-      }
-      if (pin.proc1Interrupt) {
-        proc1 = true;
+    // Every edge of an input gets here, and mostly no pin has an interrupt enabled
+    if (this.ioBank0.interruptsUsed) {
+      for (const pin of this.gpio) {
+        if (pin.rawInterrupt) {
+          proc0 = true;
+        }
+        if (pin.proc1Interrupt) {
+          proc1 = true;
+        }
       }
     }
     this.setInterruptCore(IRQ2350.IO_IRQ_BANK0, proc0, 0);
@@ -1621,6 +1625,7 @@ export class RP2350 implements IRPChip {
     for (let i = 0; i < 48; i++) {
       this.gpio[i].transferState(s);
     }
+    this.ioBank0.transferState(s);
     for (let i = 0; i < 6; i++) {
       this.qspi[i].transferState(s);
     }

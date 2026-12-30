@@ -307,6 +307,10 @@ const CONSTANT_FIELDS: Record<string, string[]> = {
     'pioNow',
     'pioNextStep',
   ],
+  // The channels with a transfer scheduled, kept along with their own field.
+  RP2350DMA: ['pendingChannels'],
+  // A shortcut that a restore switches off.
+  RP2350IO: ['interruptsUsed'],
   // flashBusyTiming is an option the chip copies in from RP2350Options at construction; the
   // others only decide whether to log the flash timing warning, which a restore checks again.
   RPXIPQMI: ['flashBusyTiming', 'flashTimingUnchecked', 'warnedTiming', 'warnedClkSys'],
@@ -329,6 +333,8 @@ const CONSTANT_PATHS = [
 // Only part of these arrays is meaningful. Each entry returns the bytes that count,
 // given the owning object and the element's index; 0 means none.
 const BYTE_LIMIT: Record<string, (holder: any, index: number) => number> = {
+  // The channels that select a source, kept along with their own field.
+  'RP2350DMA.selectedBy': () => 0,
   // The USB host's packet payload scratch is filled before each packet.
   'RPUSBController.hostBuf': () => 0,
   // USBEndpointAlarm's pool slots are scratch beyond their queued length.
