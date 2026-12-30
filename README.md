@@ -56,6 +56,7 @@ PLL_SYS_BASE *
 PLL_USB_BASE
 XIP_CTRL_BASE (including the stream reader, hardware-checked)
 XIP_QMI_BASE * (direct-mode FIFOs, timing and DMA requests hardware-checked)
+QMI address translation (ATRANS0-7) for cores, DMA and stream reader: the bootrom starts images in flash partitions
 XIP_AUX_BASE
 WATCHDOG_BASE
 TRNG_BASE
@@ -91,7 +92,7 @@ DMA sniffer
 DMA: contention that depends on the SRAM banks used
 TIMER: registers LOCK and SOURCE
 Correct timers when changing sys_clk/PLL
-QMI address translation
+QMI address translation: exceptions for accesses beyond SIZE (the emulation stops with an error, as for other invalid addresses), stale XIP cache contents after a change
 SIO: secure vs. insecure, SIO_NONSEC_BASE (only the doorbell registers are modelled in the non-secure window)
 TMDS encoder of the SIO
 XIP_MAINTENANCE_BASE (cache maintenance writes are handled)
