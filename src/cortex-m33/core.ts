@@ -63,6 +63,9 @@ export enum Fault {
 // read as "none" there.
 export const NO_PENDING_FAULT = -1;
 
+/** `exclusiveGranule` when no load-exclusive is outstanding: never the address of a granule. */
+export const NO_EXCLUSIVE = -1;
+
 enum ExecutionModeM33 {
   Thread,
   Handler,
@@ -129,8 +132,12 @@ export class CortexM33Core implements ICpuCore {
   // System exception pending flags.
   pendingSVCall = false;
   pendingFault: number = NO_PENDING_FAULT;
-  /** Local exclusive monitor: set by LDREX*, cleared by STREX*, CLREX and exception entry. */
-  exclusiveOpen = false;
+  /**
+   * Exclusive monitor: the 16-byte granule tagged by the last LDREX*, or NO_EXCLUSIVE.
+   * Cleared by STREX*, CLREX, exception entry and return, and by any write of the other
+   * core or the DMA to the granule (see RP2350.clearExclusives()).
+   */
+  exclusiveGranule = NO_EXCLUSIVE;
 
   /** Current execution mode (Thread vs Handler). */
   currentMode: ExecutionModeM33 = ExecutionModeM33.Thread;
@@ -140,6 +147,16 @@ export class CortexM33Core implements ICpuCore {
   /** Sibling core for SEV (send-event) inter-core wakeup. Set by the chip.
    * Stored concretely (not as ICpuCore) — see setOtherCore's own comment. */
   otherCore!: CortexM33Core;
+
+  /** Tags the granule of a load-exclusive. */
+  setExclusive(address: number) {
+    this.exclusiveGranule = address & ~0xf;
+  }
+
+  /** Clears the exclusive monitor if a write to `address` hits the tagged granule. */
+  clearExclusive(address: number) {
+    if (this.exclusiveGranule === (address & ~0xf)) this.exclusiveGranule = NO_EXCLUSIVE;
+  }
 
   // The param stays ICpuCore-typed (callers only see the interface), but the field is
   // stored concretely: fireSEV() reads/writes `otherCore.waiting`/`.eventRegistered`
@@ -246,7 +263,7 @@ export class CortexM33Core implements ICpuCore {
     this.interruptsUpdated = false;
     this.pendingSVCall = false;
     this.pendingFault = NO_PENDING_FAULT;
-    this.exclusiveOpen = false;
+    this.exclusiveGranule = NO_EXCLUSIVE;
     this.exceptionReturnCycles = 0;
     this.returnedFromException = false;
     this.loadDest = NO_LOAD_DEST;
@@ -309,7 +326,7 @@ export class CortexM33Core implements ICpuCore {
     this.currentInstrAddr = s.i32(this.currentInstrAddr);
     this.pendingSVCall = s.bool(this.pendingSVCall);
     this.pendingFault = s.i32(this.pendingFault);
-    this.exclusiveOpen = s.bool(this.exclusiveOpen);
+    this.exclusiveGranule = s.i32(this.exclusiveGranule);
     this.currentMode = s.i32(this.currentMode) as ExecutionModeM33;
     this.secure = s.bool(this.secure);
   }
@@ -452,7 +469,7 @@ export class CortexM33Core implements ICpuCore {
 
   /** Exception entry with FP stacking, stack-limit check, lockup detection. */
   exceptionEntry(excNum: number) {
-    this.exclusiveOpen = false;
+    this.exclusiveGranule = NO_EXCLUSIVE;
     const regs = this.regs;
     const st = this.ppb();
 
@@ -542,6 +559,7 @@ export class CortexM33Core implements ICpuCore {
 
   /** Exception return: pop frame, FP unstacking, integrity check, tail-chain. */
   exceptionReturn(excReturn: number) {
+    this.exclusiveGranule = NO_EXCLUSIVE;
     const regs = this.regs;
     const st = this.ppb();
     this.exceptionReturnCycles = EXCEPTION_RETURN_CYCLES;

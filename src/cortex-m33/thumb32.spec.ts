@@ -879,9 +879,7 @@ describe('Cortex-M33 Thumb-32 instructions', () => {
 
   describe('Load/store exclusive, load-acquire/store-release, table branch', () => {
     // All encodings verified against `arm-none-eabi-as -march=armv8-m.main`.
-    // We don't model the exclusive-access monitor (single-threaded, no real
-    // inter-core contention within one core-step), so STREX*/STLEX* always
-    // succeed (status 0).
+    // The exclusive monitors have their own tests in exclusive-monitor.spec.ts.
     it('LDREX r0, [r1]', () => {
       // ldrex r0, [r1] = 0xe851 0x0f00
       const { chip, core } = setup();
@@ -897,7 +895,7 @@ describe('Cortex-M33 Thumb-32 instructions', () => {
       const { chip, core } = setup();
       core.regs.r[1] = SRAM + 0x300;
       core.regs.r[2] = 0x12345678;
-      core.exclusiveOpen = true; // as after an LDREX
+      core.setExclusive(SRAM + 0x300); // as after an LDREX
       putInsn32(chip, SRAM, 0xe841, 0x2000);
       core.executeInstruction();
       expect(chip.readUint32(SRAM + 0x300)).toBe(0x12345678);
@@ -919,7 +917,7 @@ describe('Cortex-M33 Thumb-32 instructions', () => {
       const { chip, core } = setup();
       core.regs.r[1] = SRAM + 0x300;
       core.regs.r[2] = 0xab;
-      core.exclusiveOpen = true; // as after an LDAEXB
+      core.setExclusive(SRAM + 0x300); // as after an LDAEXB
       putInsn32(chip, SRAM, 0xe8c1, 0x2fc0);
       core.executeInstruction();
       expect(chip.readUint8(SRAM + 0x300)).toBe(0xab);

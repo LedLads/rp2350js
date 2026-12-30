@@ -454,6 +454,7 @@ export class RP2350DMAChannel<ChipType extends IRPChip = IRPChip> implements Ala
     // The channel can write to its own registers, or cause a request
     if (this.transMode !== 0xf) this.transCount--;
     this.rpchip.takeXipStall();
+    this.rpchip.clearExclusives(this.writeAddr);
     switch (this.transferKind) {
       case TransferKind.Direct16:
         this.transfer16();
