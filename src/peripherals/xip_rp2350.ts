@@ -10,14 +10,26 @@ import { Float64, Int53, Uint32 } from '../utils/types';
 const QMI_DIRECT_CSR = 0x00;
 const QMI_DIRECT_TX = 0x04;
 const QMI_DIRECT_RX = 0x08;
-/** M0_TIMING (0x0c) .. ATRANS7 (0x50): the XIP-mode registers, stored as written. */
+/** M0_TIMING (0x0c) .. ATRANS7 (0x50): the XIP-mode registers. All but ATRANS are stored as
+ * written. */
 const QMI_M0_TIMING = 0x0c;
 const QMI_M0_RFMT = 0x10;
 const QMI_M0_RCMD = 0x14;
 const QMI_M1_TIMING = 0x20;
 const QMI_M1_RFMT = 0x24;
+const QMI_ATRANS0 = 0x34;
 const QMI_ATRANS7 = 0x50;
 const QMI_XIP_REG_COUNT = (QMI_ATRANS7 - QMI_M0_TIMING) / 4 + 1;
+/** Index of ATRANS0 in xipRegs. */
+const QMI_ATRANS_INDEX = (QMI_ATRANS0 - QMI_M0_TIMING) / 4;
+const QMI_ATRANS_COUNT = 8;
+/** SIZE (bits 26:16) and BASE (bits 11:0), both in units of 4 KiB. */
+const QMI_ATRANS_RW_MASK = 0x07ff0fff;
+
+/** The reset value of ATRANS`window`: 4 MiB, mapped 1:1. */
+function atransReset(window: number): Uint32 {
+  return 0x04000000 | ((window & 3) << 10);
+}
 
 // Flash busy times in nanoseconds, measured on a Pico 2 (W25Q32, programmed data, status
 // polling through the bootrom). The chip erase took 4.05 s for that 4 MiB part and is scaled
@@ -151,7 +163,7 @@ const QMI_CSR_RW_MASK =
  *
  * In direct mode, records go from the TX FIFO through the serial interface to the RX FIFO,
  * clocked by CLKDIV (all timing as measured on an RP2350A). The memory-mapped XIP window
- * (0x10000000+) is handled by the chip's flash array directly.
+ * (0x10000000+) is handled by the chip's flash and PSRAM arrays, after translate().
  */
 export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
   extends BasePeripheral<ChipType>
@@ -233,6 +245,9 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
    * typical duration instead of completing at once. */
   flashBusyTiming = false;
   private flashBusyUntilNanos: Float64 = 0;
+  /** Some ATRANS register differs from its reset value, so XIP addresses need translate().
+   * Derived from xipRegs. */
+  translates = false;
 
   /** The flash window's read timing changed since checkFlashTiming(). The chip calls that with
    * the next flash read: firmware running from RAM may set up clock and QMI in any order. */
@@ -252,13 +267,13 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
       this.xipRegs[base + 3] = 0x1000; // WFMT
       this.xipRegs[base + 4] = 0xa002; // WCMD
     }
-    for (let i = 0; i < 8; i++) {
-      this.xipRegs[10 + i] = 0x04000000 | ((i & 3) << 10); // ATRANS: 4 MiB windows, 1:1
-    }
+    this.resetTranslation();
   }
 
-  /** Resets direct mode. The flash and the XIP-mode registers stay as they are. */
+  /** Resets direct mode and the address translation. The flash and the other XIP-mode
+   * registers stay as they are. */
   reset() {
+    this.resetTranslation();
     this.directAlarm.cancel();
     this.directPhase = DirectPhase.Idle;
     this.txFifoHead = 0;
@@ -266,6 +281,37 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
     this.rxFifoHead = 0;
     this.rxFifoCount = 0;
     this.writeDirectCsr(DIRECT_CSR_RESET);
+  }
+
+  private resetTranslation() {
+    for (let i = 0; i < QMI_ATRANS_COUNT; i++) {
+      this.xipRegs[QMI_ATRANS_INDEX + i] = atransReset(i);
+    }
+    this.translates = false;
+  }
+
+  /** Finds out whether the ATRANS registers have an effect. */
+  private translationChanged() {
+    this.translates = false;
+    for (let i = 0; i < QMI_ATRANS_COUNT; i++) {
+      if (this.xipRegs[QMI_ATRANS_INDEX + i] !== atransReset(i)) this.translates = true;
+    }
+  }
+
+  /**
+   * Applies the ATRANS registers to an address in 0x10000000..0x1fffffff (datasheet §12.14.4):
+   * returns the address with its lower 24 bits replaced by the physical ones, or -1 for a bus
+   * error. Each register maps a 4 MiB window of a chip select to BASE, wrapping at 16 MiB;
+   * addresses from SIZE on are not mapped. Two aliases are left alone: 0x1c, which bypasses the
+   * translation, and 0x18, cache maintenance, which concerns the cache and not the QMI. So are
+   * addresses outside of both chip selects (bit 25).
+   */
+  translate(address: Uint32): number {
+    if (address & 0x0a000000) return address;
+    const atrans = this.xipRegs[QMI_ATRANS_INDEX + ((address >>> 22) & 7)];
+    const offset = address & 0x3fffff;
+    if (offset >>> 12 >= atrans >>> 16) return -1;
+    return (address & 0x1f000000) | ((offset + ((atrans & 0xfff) << 12)) & 0xffffff);
   }
 
   /** Recomputes the cache model's transfer costs for chip-select `cs`. */
@@ -338,7 +384,12 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
   }
 
   writeUint32(offset: number, value: number) {
-    if (offset >= QMI_M0_TIMING && offset <= QMI_ATRANS7) {
+    if (offset >= QMI_ATRANS0 && offset <= QMI_ATRANS7) {
+      this.xipRegs[(offset - QMI_M0_TIMING) >>> 2] = value & QMI_ATRANS_RW_MASK;
+      this.translationChanged();
+      return;
+    }
+    if (offset >= QMI_M0_TIMING && offset < QMI_ATRANS0) {
       this.xipRegs[(offset - QMI_M0_TIMING) >>> 2] = value;
       if (offset === QMI_M0_TIMING || offset === QMI_M0_RFMT) {
         this.timingChanged(0);
@@ -849,6 +900,7 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
     s.u32array(this.xipRegs, QMI_XIP_REG_COUNT);
     this.flashBusyUntilNanos = s.f64(this.flashBusyUntilNanos);
     this.flashTimingUnchecked = true;
+    this.translationChanged();
   }
 }
 

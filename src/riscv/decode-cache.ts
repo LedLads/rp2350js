@@ -40,6 +40,27 @@ function decodeXipAndCache(
   return packed;
 }
 
+// CS1 (PSRAM) window: bits [25:24] == 1, excluding the 0x18.. maintenance alias.
+function isPsram(address: Uint32): boolean {
+  return (address & 0x03000000) === 0x01000000 && (address & 0x0c000000) !== 0x08000000;
+}
+
+function xipHalfword(chip: RP2350, address: Uint32): number {
+  const physical = chip.xipTranslate(address);
+  return isPsram(physical)
+    ? chip.psram16[(physical & (PSRAM_SIZE - 1)) >>> 1]
+    : chip.flash16[(physical & (FLASH_SIZE - 1)) >>> 1];
+}
+
+// With address translation, what follows the last halfword of a 4 KiB page may come from
+// somewhere else than the next place in the image, or be unmapped. The decode caches are
+// indexed by the place in the image, so an instruction that starts there bypasses them.
+function decodeAtPageEnd(chip: RP2350, address: Uint32): Int53 {
+  const inst = xipHalfword(chip, address);
+  if ((inst & 3) !== 3) return decodeWord(inst);
+  return decodeWord((inst | (xipHalfword(chip, address + 2) << 16)) >>> 0);
+}
+
 export function getDecodeEntry(chip: RP2350, address: Uint32): Int53 {
   if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + chip.sram.length) {
     const idx = (address - RAM_START_ADDRESS) >>> 1;
@@ -48,8 +69,11 @@ export function getDecodeEntry(chip: RP2350, address: Uint32): Int53 {
   }
   if (address >= FLASH_START_ADDRESS && address < RAM_START_ADDRESS) {
     if (chip.xipTiming) chip.xipFetch(address);
-    // CS1 (PSRAM) window: bits [25:24] == 1, excluding the 0x18.. maintenance alias.
-    if ((address & 0x03000000) === 0x01000000 && (address & 0x0c000000) !== 0x08000000) {
+    if (chip.xipQmi.translates) {
+      if ((address & 0xffe) === 0xffe) return decodeAtPageEnd(chip, address);
+      address = chip.xipTranslate(address);
+    }
+    if (isPsram(address)) {
       const pidx = (address & (PSRAM_SIZE - 1)) >>> 1;
       const ppacked = chip.psramDecode[pidx];
       return ppacked !== 0

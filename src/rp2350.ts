@@ -647,6 +647,7 @@ export class RP2350 implements IRPChip {
       if (this.xipTiming) {
         this.xipAccess(address, false);
       }
+      if (this.xipQmi.translates) address = this.xipTranslate(address);
       if (this.isPsramAddress(address)) {
         return this.psram32[(address & (PSRAM_SIZE - 1)) >>> 2];
       }
@@ -760,6 +761,7 @@ export class RP2350 implements IRPChip {
       if (this.xipTiming) {
         this.xipAccess(address, false);
       }
+      if (this.xipQmi.translates) address = this.xipTranslate(address);
       if (this.isPsramAddress(address)) {
         return this.psram16[(address & (PSRAM_SIZE - 1)) >>> 1];
       }
@@ -776,6 +778,7 @@ export class RP2350 implements IRPChip {
       if (this.xipTiming) {
         this.xipAccess(address, false);
       }
+      if (this.xipQmi.translates) address = this.xipTranslate(address);
       if (this.isPsramAddress(address)) {
         return this.psram[address & (PSRAM_SIZE - 1)];
       }
@@ -807,12 +810,40 @@ export class RP2350 implements IRPChip {
     }
   }
 
+  /** Address translation of the QMI, for callers that have checked xipQmi.translates. An
+   * address that is not mapped is a bus error, handled like any other invalid address. */
+  xipTranslate(address: Uint32): Uint32 {
+    const physical = this.xipQmi.translate(address);
+    if (physical < 0) {
+      const pc = this.core[this.currentCore]?.PC;
+      throw Error(
+        `${LOG_NAME} XIP access outside of its ATRANS window: ${address.toString(16)} at PC=${
+          pc !== undefined ? pc.toString(16) : 'unknown'
+        } (core${this.currentCore})`
+      );
+    }
+    return physical;
+  }
+
+  /** A word for the XIP stream reader. It has no way to report a bus error: 0, as in direct
+   * mode, is an assumption. */
   readXipWord(offset: Uint32): Uint32 {
-    if (this.isPsramAddress(FLASH_START_ADDRESS | offset)) {
-      return this.psram32[(offset & (PSRAM_SIZE - 1)) >>> 2];
+    let address = FLASH_START_ADDRESS | offset;
+    if (this.xipQmi.translates) {
+      address = this.xipQmi.translate(address);
+      if (address < 0) {
+        this.logger.warn(
+          LOG_NAME,
+          `XIP stream outside of its ATRANS window: ${offset.toString(16)}`
+        );
+        return 0;
+      }
+    }
+    if (this.isPsramAddress(address)) {
+      return this.psram32[(address & (PSRAM_SIZE - 1)) >>> 2];
     }
     if (this.xipQmi.flashTimingUnchecked) this.xipQmi.checkFlashTiming();
-    return this.flash32[(offset & (FLASH_SIZE - 1)) >>> 2];
+    return this.flash32[(address & (FLASH_SIZE - 1)) >>> 2];
   }
 
   /** XIP stall of the accesses made while no core is being charged (see IRPChip). */
@@ -949,6 +980,7 @@ export class RP2350 implements IRPChip {
         peripheral.writeUint32Atomic(offset, value, atomicType);
       } else if (address >= FLASH_START_ADDRESS && address < RAM_START_ADDRESS) {
         this.xipWrite(address);
+        if (this.xipQmi.translates) address = this.xipTranslate(address);
         if (this.isPsramAddress(address)) {
           const off = address & (PSRAM_SIZE - 1);
           this.psram32[off >>> 2] = value;
@@ -984,6 +1016,7 @@ export class RP2350 implements IRPChip {
     }
     if (address >= FLASH_START_ADDRESS && address < RAM_START_ADDRESS) {
       this.xipWrite(address);
+      if (this.xipQmi.translates) address = this.xipTranslate(address);
       if (this.isPsramAddress(address)) {
         const off = address & (PSRAM_SIZE - 1);
         this.psram[off] = value;
@@ -1030,6 +1063,7 @@ export class RP2350 implements IRPChip {
     }
     if (address >= FLASH_START_ADDRESS && address < RAM_START_ADDRESS) {
       this.xipWrite(address);
+      if (this.xipQmi.translates) address = this.xipTranslate(address);
       if (this.isPsramAddress(address)) {
         const off = address & (PSRAM_SIZE - 1);
         this.psram16[off >>> 1] = value;

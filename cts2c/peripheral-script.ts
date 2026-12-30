@@ -58,6 +58,9 @@ const CLK_HSTX_CTRL = 0x40010054;
 const RESETS = 0x40020000;
 const PSM = 0x40018000;
 const PSM_PROC1 = 1 << 24;
+const QMI_ATRANS = 0x400d0034;
+const XIP_STREAM_ADDR = 0x400c8014;
+const XIP_AUX = 0x50500000;
 const HSTX = 0x400c0000;
 const HSTX_FIFO = 0x50600000;
 const GPIO12 = 0x40028060;
@@ -183,6 +186,24 @@ export function peripheralScript(chip: ScriptChip): string[] {
     script.push('state');
   };
 
+  /** Maps parts of the flash and the PSRAM elsewhere. The firmware goes on in window 0. */
+  const translateAddresses = () => {
+    write(QMI_ATRANS + 4 * 3, 2 << 16); // 8 KiB from the start of the flash
+    write(QMI_ATRANS + 4 * 4, 0xffff_0123); // with bits that do not exist
+    write(QMI_ATRANS + 4 * 5, (0x400 << 16) | 0xfff); // wraps
+    [3, 4, 5].forEach((i) => read(QMI_ATRANS + 4 * i));
+    write(0x11000040, 0x89abcdef);
+    write(0x11401040, 0x01234567);
+    // Cached, uncached and untranslated
+    [0x10c00000, 0x14c01ffc, 0x1c000000, 0x11000040, 0x1d123040, 0x1d000040].forEach(read);
+    dma(9, [0x10c00100, target + 0x200, 4], TREQ_PERMANENT, 2, { incrRead: 1, incrWrite: 1 });
+    write(XIP_STREAM_ADDR, 0x01000040);
+    write(XIP_STREAM_ADDR + 4, 1);
+    run(5000);
+    [target + 0x200, target + 0x20c, XIP_AUX].forEach(read);
+    script.push('state');
+  };
+
   const startWork = () => {
     startSlice(0, 1.5, 9, 0x0003_0005);
     write(at.adc, 1 | (1 << 3) | (1 << 12)); // channel 1, free-running
@@ -242,7 +263,10 @@ export function peripheralScript(chip: ScriptChip): string[] {
   run(400_000);
   setUp();
   if (chip === 'rp2040') divide();
-  else resetCore1();
+  else {
+    resetCore1();
+    translateAddresses();
+  }
   for (const jump of [
     `clock ${2 ** 31 - 0.2 * MS}`,
     `cycles ${2 ** 31 - 1_000_000}`,
