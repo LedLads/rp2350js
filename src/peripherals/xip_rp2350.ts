@@ -14,8 +14,10 @@ const QMI_DIRECT_RX = 0x08;
 const QMI_M0_TIMING = 0x0c;
 const QMI_M0_RFMT = 0x10;
 const QMI_M0_RCMD = 0x14;
+const QMI_M0_WFMT = 0x18;
 const QMI_M1_TIMING = 0x20;
 const QMI_M1_RFMT = 0x24;
+const QMI_M1_WFMT = 0x2c;
 const QMI_ATRANS7 = 0x50;
 const QMI_XIP_REG_COUNT = (QMI_ATRANS7 - QMI_M0_TIMING) / 4 + 1;
 
@@ -272,7 +274,12 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
   private timingChanged(cs: number) {
     if (this.xipCache !== null) {
       const base = cs * 5;
-      this.xipCache.updateTiming(cs, this.xipRegs[base], this.xipRegs[base + 1]);
+      this.xipCache.updateTiming(
+        cs,
+        this.xipRegs[base],
+        this.xipRegs[base + 1],
+        this.xipRegs[base + 3]
+      );
     }
   }
 
@@ -340,9 +347,9 @@ export class RPXIPQMI<ChipType extends IRPChip = IRPChip>
   writeUint32(offset: number, value: number) {
     if (offset >= QMI_M0_TIMING && offset <= QMI_ATRANS7) {
       this.xipRegs[(offset - QMI_M0_TIMING) >>> 2] = value;
-      if (offset === QMI_M0_TIMING || offset === QMI_M0_RFMT) {
+      if (offset === QMI_M0_TIMING || offset === QMI_M0_RFMT || offset === QMI_M0_WFMT) {
         this.timingChanged(0);
-      } else if (offset === QMI_M1_TIMING || offset === QMI_M1_RFMT) {
+      } else if (offset === QMI_M1_TIMING || offset === QMI_M1_RFMT || offset === QMI_M1_WFMT) {
         this.timingChanged(1);
       }
       if (offset <= QMI_M0_RCMD) this.flashTimingUnchecked = true;
