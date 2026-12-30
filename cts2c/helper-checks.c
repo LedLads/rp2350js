@@ -419,6 +419,20 @@ static void check_timer_alarm_overflow(void) {
   checkU32("timer >2.1s alarm fired", RP2350_readUint32(mcu, timer + 0x3c) & 1u, 1);
 }
 
+// ─── narrow writes to the atomic aliases of the boot RAM ─────────────────
+static void check_bootram_aliases(void) {
+  RP2350Options options = {.coreArch = "arm", .loadFirmware = NULL};
+  RP2350* mcu = RP2350_new(&options);
+  const uint32_t word = 0x400e0040u;
+  RP2350_writeUint32(mcu, word, 0x3c3c3c3cu);
+  RP2350_writeUint16(mcu, word + 0x1002, 0xff00); // XOR
+  checkU32("boot RAM halfword XOR", RP2350_readUint32(mcu, word), 0xc33c3c3cu);
+  RP2350_writeUint8(mcu, word + 0x2003, 0x0c); // SET
+  checkU32("boot RAM byte SET", RP2350_readUint32(mcu, word), 0xcf3c3c3cu);
+  RP2350_writeUint8(mcu, word + 0x3003, 0x81); // CLR
+  checkU32("boot RAM byte CLR", RP2350_readUint32(mcu, word), 0x4e3c3c3cu);
+}
+
 // ─── times and counts beyond int32, dividers with a fraction ─────────────
 // Each of these is right in JS whatever its type says, and wrong in C when one step of the
 // calculation is an int32_t.
@@ -1384,6 +1398,7 @@ int main(void) {
 
   // ─── Timer alarm scheduling past INT32_MAX ns ──────────────────────────
   check_timer_alarm_overflow();
+  check_bootram_aliases();
   check_pwm_counter();
   check_powman_time();
   check_chip_revision();

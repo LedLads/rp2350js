@@ -30,10 +30,10 @@ export interface Peripheral {
   /**
    * True for peripherals that are plain byte-addressable memory (e.g.
    * BOOTRAM scratch RAM), as opposed to normal APB registers. Byte/halfword
-   * writes to such peripherals must be a read-modify-write of the aligned
-   * word rather than the usual replicate-across-the-word + atomic-write
-   * behavior real APB peripheral registers get (which would clobber
-   * neighboring bytes).
+   * writes to such peripherals, also through the atomic aliases, must only
+   * change these bytes of the aligned word rather than the usual
+   * replicate-across-the-word behavior real APB peripheral registers get
+   * (which would clobber neighboring bytes).
    *
    * A method rather than a property so cts2c resolves it via its well-tested
    * method-vtable dispatch; interface property signatures are a less-tested path.
