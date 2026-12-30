@@ -1,4 +1,4 @@
-// RP2350 A3 bootrom (stepping A3, CHIP_ID revision 3), dumped from an RP2350B (QFN-80) board, PACKAGE_SEL 0.
+// RP2350 A4 bootrom (version byte 4 at 0x13, CHIP_ID revision 3), dumped from an RP2350B (QFN-80) board, PACKAGE_SEL 0.
 // Releases: https://github.com/raspberrypi/pico-bootrom-rp2350/releases
 // Bootrom CRC32 (bytes, little-endian) 3cb3667b.
 

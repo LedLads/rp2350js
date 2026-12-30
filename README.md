@@ -34,7 +34,7 @@ This is a much improved fork of Uri Shaked's [rp2040js](https://github.com/wokwi
 `*` = needs checking/fixing
 
 ```
-Bootrom (A3)
+Bootrom (A4)
 GPIOs 30-47
 GPIO CTRL/STATUS layout, pad resets, interrupt path (hardware-checked)
 IRQSUMMARY (PROC0, PROC1, DORMANT_WAKE; secure only)
