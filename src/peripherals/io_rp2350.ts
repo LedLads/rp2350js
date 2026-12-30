@@ -1,4 +1,5 @@
 import { IRPChip } from '../rpchip';
+import { SaveStateStream } from '../utils/save-state';
 import { BasePeripheral, Peripheral } from './peripheral';
 
 const GPIO_CTRL_LAST = 0x17c;
@@ -36,6 +37,9 @@ export class RP2350IO<ChipType extends IRPChip = IRPChip>
   extends BasePeripheral<ChipType>
   implements Peripheral
 {
+  /** An interrupt of a pin was enabled or forced for a core since the chip was made or restored. */
+  interruptsUsed = false;
+
   constructor(rpchip: ChipType, name: string) {
     super(rpchip, name);
   }
@@ -173,24 +177,28 @@ export class RP2350IO<ChipType extends IRPChip = IRPChip>
           case PROC0_INTE0:
             if (pin.irqEnableMask !== pinValue) {
               pin.irqEnableMask = pinValue;
+              this.interruptsUsed = true;
               this.rpchip.updateIOInterrupt();
             }
             break;
           case PROC0_INTF0:
             if (pin.irqForceMask !== pinValue) {
               pin.irqForceMask = pinValue;
+              this.interruptsUsed = true;
               this.rpchip.updateIOInterrupt();
             }
             break;
           case PROC1_INTE0:
             if (pin.irqEnableMask1 !== pinValue) {
               pin.irqEnableMask1 = pinValue;
+              this.interruptsUsed = true;
               this.rpchip.updateIOInterrupt();
             }
             break;
           case PROC1_INTF0:
             if (pin.irqForceMask1 !== pinValue) {
               pin.irqForceMask1 = pinValue;
+              this.interruptsUsed = true;
               this.rpchip.updateIOInterrupt();
             }
             break;
@@ -206,5 +214,10 @@ export class RP2350IO<ChipType extends IRPChip = IRPChip>
     }
 
     super.writeUint32(offset, value);
+  }
+
+  /** Nothing is saved: the pins have the registers, and whether they use interrupts is not looked up. */
+  transferState(s: SaveStateStream) {
+    if (!s.serializing) this.interruptsUsed = true;
   }
 }
