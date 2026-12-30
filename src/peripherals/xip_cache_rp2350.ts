@@ -61,6 +61,8 @@ function saturate32(count: Int53): Uint32 {
   return count > 0xffffffff ? 0xffffffff : count >>> 0;
 }
 const WORD_BYTES = 4;
+/** Marks the address after a write: only another write can continue it. */
+const WRITE_CHAIN = 1 << 25;
 
 enum StreamState {
   Idle,
@@ -121,6 +123,8 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
   // Per chip-select (0 = flash, 1 = PSRAM) transfer costs in sys cycles, derived from
   // the QMI timing registers by updateTiming().
   private readonly headerCycles = new Int32Array(2);
+  /** The same for writes, which have a format of their own. */
+  private readonly writeHeaderCycles = new Int32Array(2);
   private readonly cyclesPerByte = new Int32Array(2);
   /** How long a transfer can be continued after its end; -1 = not at all. */
   private readonly cooldownCycles = new Int32Array(2);
@@ -142,8 +146,8 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
     this.lastFetchWord[0] = -1;
     this.lastFetchWord[1] = -1;
     // QMI reset values: serial 03h read, CLKDIV 4, COOLDOWN 1
-    this.updateTiming(0, 0x40000004, 0x1000);
-    this.updateTiming(1, 0x40000004, 0x1000);
+    this.updateTiming(0, 0x40000004, 0x1000, 0x1000);
+    this.updateTiming(1, 0x40000004, 0x1000, 0x1000);
   }
 
   /**
@@ -275,7 +279,8 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
         } else {
           const cs = this.streamAddr & CS1_BIT ? 1 : 0;
           this.streamTime =
-            time + this.transfer(this.streamAddr, WORD_BYTES, time, 0, this.streamChainCycles[cs]);
+            time +
+            this.transfer(this.streamAddr, WORD_BYTES, time, false, 0, this.streamChainCycles[cs]);
         }
       } else {
         this.streamState = StreamState.Idle;
@@ -302,31 +307,35 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
     this.advanceStream(this.streamTime);
   }
 
+  /** Serial clocks before the data of a transfer, from an RFMT or WFMT register. */
+  private headerClocks(format: Uint32): number {
+    const dtr = (format >>> 28) & 1;
+    const prefixBits = (format >>> 12) & 1 ? 8 : 0;
+    const suffixBits = ((format >>> 14) & 3) === 2 ? 8 : 0;
+    const dummyBits = ((format >>> 16) & 7) * 4;
+    // Width code 0/1/2 = single/dual/quad: bits per clock is 1 << code
+    const prefixClocks = prefixBits >>> ((format >>> 0) & 3);
+    const addrClocks = (24 >>> ((format >>> 2) & 3)) >>> dtr;
+    const suffixClocks = (suffixBits >>> ((format >>> 4) & 3)) >>> dtr;
+    const dummyClocks = dummyBits >>> ((format >>> 6) & 3);
+    return prefixClocks + addrClocks + suffixClocks + dummyClocks;
+  }
+
   /**
-   * Recomputes the transfer costs of one chip-select from its QMI M0/M1 TIMING and
-   * RFMT registers.
+   * Recomputes the transfer costs of one chip-select from its QMI M0/M1 TIMING, RFMT and
+   * WFMT registers. The data of a write is assumed to have the width that reads have.
    */
-  updateTiming(cs: number, timing: Uint32, rfmt: Uint32) {
+  updateTiming(cs: number, timing: Uint32, rfmt: Uint32, wfmt: Uint32) {
     const clkdiv = timing & 0xff || 256;
     const dtr = (rfmt >>> 28) & 1;
-    const prefixBits = (rfmt >>> 12) & 1 ? 8 : 0;
-    const suffixBits = ((rfmt >>> 14) & 3) === 2 ? 8 : 0;
-    const dummyBits = ((rfmt >>> 16) & 7) * 4;
-    // Width code 0/1/2 = single/dual/quad: bits per clock is 1 << code
-    const prefixClocks = prefixBits >>> ((rfmt >>> 0) & 3);
-    const addrClocks = (24 >>> ((rfmt >>> 2) & 3)) >>> dtr;
-    const suffixClocks = (suffixBits >>> ((rfmt >>> 4) & 3)) >>> dtr;
-    const dummyClocks = dummyBits >>> ((rfmt >>> 6) & 3);
     const dataWidth = (rfmt >>> 8) & 3;
     const selectSetup = (timing >>> 25) & 1;
     const selectHold = (timing >>> 23) & 3;
     const rxDelay = (timing >>> 8) & 7; // half sys cycles
-    this.headerCycles[cs] =
-      (prefixClocks + addrClocks + suffixClocks + dummyClocks) * clkdiv +
-      selectSetup +
-      selectHold +
-      ((rxDelay + 1) >>> 1) +
-      TRANSFER_OVERHEAD_CYCLES;
+    const overhead = selectSetup + selectHold + TRANSFER_OVERHEAD_CYCLES;
+    this.headerCycles[cs] = this.headerClocks(rfmt) * clkdiv + ((rxDelay + 1) >>> 1) + overhead;
+    // The overhead was measured with reads only.
+    this.writeHeaderCycles[cs] = this.headerClocks(wfmt) * clkdiv + overhead;
     // Serial clocks per data byte: 8 single, 4 dual, 2 quad (halved again in DTR)
     this.cyclesPerByte[cs] = ((8 >>> dataWidth) >>> dtr || 1) * clkdiv;
     // The serial clock pauses between two words of a stream unless the last bits of a word
@@ -427,7 +436,9 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
     const streaming = this.streamState !== StreamState.Idle;
     if (streaming) this.advanceStream(now);
     const dataCycles = fetch ? 0 : DATA_TRANSFER_CYCLES;
-    const stall = this.transfer(address & ~(bytes - 1), bytes, now, dataCycles, dataCycles);
+    // A write to the cache fills the line first, which is a read.
+    const writes = write && bytes === WORD_BYTES;
+    const stall = this.transfer(address & ~(bytes - 1), bytes, now, writes, dataCycles, dataCycles);
     this.coreTransferEnd = now + stall;
     if (streaming && this.streamState === StreamState.Waiting) {
       this.yieldStreamToCores();
@@ -443,19 +454,20 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
   }
 
   /**
-   * One QMI read of `bytes` at `address`; returns the sys cycles from `now` to its end. The
+   * One QMI transfer of `bytes` at `address`; returns the sys cycles from `now` to its end. The
    * data path costs `dataCycles`, or `chainedDataCycles` if it continues the previous transfer.
    */
   private transfer(
     address: Uint32,
     bytes: number,
     now: Int53,
+    write: boolean,
     dataCycles: number,
     chainedDataCycles: number
   ): number {
     const cs = address & CS1_BIT ? 1 : 0;
     const offset = address & 0x00ffffff;
-    const chainAddr = offset | (cs << 24);
+    const chainAddr = offset | (cs << 24) | (write ? WRITE_CHAIN : 0);
     const start: Int53 = now > this.qmiBusyUntil ? now : this.qmiBusyUntil;
     let cost = bytes * this.cyclesPerByte[cs];
     const pagebreak = this.pagebreakMask[cs];
@@ -466,7 +478,7 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
     if (chained) {
       cost += chainedDataCycles;
     } else {
-      cost += this.headerCycles[cs] + dataCycles;
+      cost += (write ? this.writeHeaderCycles[cs] : this.headerCycles[cs]) + dataCycles;
     }
     const end: Int53 = start + cost;
     this.qmiBusyUntil = end;
@@ -530,6 +542,7 @@ export class RP2350XIPCache<ChipType extends IRPChip = IRPChip>
     s.i32array(this.tags, SETS * WAYS);
     this.lfsr = s.i32(this.lfsr);
     s.i32array(this.headerCycles, 2);
+    s.i32array(this.writeHeaderCycles, 2);
     s.i32array(this.cyclesPerByte, 2);
     s.i32array(this.cooldownCycles, 2);
     s.i32array(this.streamChainCycles, 2);
