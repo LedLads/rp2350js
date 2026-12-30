@@ -223,7 +223,7 @@ export class RP2040 implements IRPChip {
   private readonly padsQspi = new RPPADS(this, 'PADS_QSPI_BASE', 'qspi');
   private readonly busctrl = new RPBUSCTRL(this, 'BUSCTRL_BASE');
   private readonly timer0 = new RPTimer(this, 'TIMER_BASE', IRQ.TIMER_0);
-  private readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE');
+  private readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE', 2);
   private readonly rtc = new RP2040RTC(this, 'RTC_BASE');
   private readonly vreg = new RP2040VregAndChipReset(this, 'VREG_AND_CHIP_RESET_BASE');
 

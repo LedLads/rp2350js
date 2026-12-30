@@ -43,7 +43,7 @@ const TICK_ENABLE = 1 << 9;
 const CYCLES_MASK = 0x1ff;
 const CYCLES_SHIFT = 0;
 
-const TICK_FREQUENCY = 2_000_000; // Actually 1 MHz, but due to errata RP2040-E1, the timer is decremented twice per tick
+const TICK_FREQUENCY = 1_000_000;
 
 export class RPWatchdog<ChipType extends IRPChip = IRPChip>
   extends BasePeripheral<ChipType>
@@ -65,10 +65,14 @@ export class RPWatchdog<ChipType extends IRPChip = IRPChip>
     this.rpchip.logger.warn(this.name, 'Watchdog triggered, but no reset handler provided');
   };
 
-  // User provided
-  constructor(rpchip: ChipType, name: string) {
+  /** `countsPerTick` is 2 on the RP2040, whose timer is decremented twice per tick (RP2040-E1). */
+  constructor(rpchip: ChipType, name: string, countsPerTick: number) {
     super(rpchip, name);
-    this.timer = new Timer32('RPWatchdog_timer', rpchip.clock as SimulationClock, TICK_FREQUENCY);
+    this.timer = new Timer32(
+      'RPWatchdog_timer',
+      rpchip.clock as SimulationClock,
+      TICK_FREQUENCY * countsPerTick
+    );
     this.timer.mode = TimerMode.Decrement;
     this.timer.enable = false;
     // 24-bit down-counter, not Timer32's 32-bit default (same as SysTick in

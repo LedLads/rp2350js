@@ -257,7 +257,7 @@ export class RP2350 implements IRPChip {
   /** RP2350 OTP fuse array and control interface. */
   readonly otp = new RP2350OTP(this, 'OTP_BASE');
 
-  readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE');
+  readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE', 1);
 
   readonly uart = [
     new RPUART(this, 'UART0', IRQ2350.UART0_IRQ, {
