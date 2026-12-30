@@ -1093,6 +1093,37 @@ static void check_usb_host_msc(void) {
   free(disk);
 }
 
+// ─── Time of pin changes within a step ───────────────────────────────────
+// Fractions of a nanosecond, past 2^31 ns.
+static RP2350* pin_time_mcu;
+static double pin_time_nanos[4];
+static int pin_time_count;
+static void on_pin_time(GPIOPinState state, GPIOPinState oldState) {
+  (void)state;
+  (void)oldState;
+  if (pin_time_count < 4) pin_time_nanos[pin_time_count++] = RP2350_pinNanos_get(pin_time_mcu);
+}
+
+static void check_pin_time(void) {
+  RP2350Options options = {.coreArch = "arm", .loadFirmware = NULL};
+  RP2350* mcu = pin_time_mcu = RP2350_new(&options);
+  SimulationClock_tick(mcu->clock, 3e9 - SimulationClock_nanos_get(mcu->clock));
+  RP2350_writeUint32(mcu, 0x50200048u, 0xe001u);     // PIO0 INSTR_MEM0: set pins, 1
+  RP2350_writeUint32(mcu, 0x5020004cu, 0xe000u);     // INSTR_MEM1: set pins, 0
+  RP2350_writeUint32(mcu, 0x502000ccu, 1u << 12);    // SM0_EXECCTRL: wrap from 1 to 0
+  RP2350_writeUint32(mcu, 0x502000dcu, 1u << 26);    // SM0_PINCTRL: one pin, GPIO 0
+  RPPIO_pinDirectionsChanged(mcu->pio[0], 1, 0, 1);
+  mcu->gpio[0]->ctrl = 6;
+  GPIOPin_addListener(mcu->gpio[0], on_pin_time);
+  RP2350_writeUint32(mcu, 0x50200000u, 1);
+  RP2350_stepThings(mcu, 4);
+  checkI32("pin time: changes in a step of 4 cycles", pin_time_count, 4);
+  checkF64("pin time in cycle 0", pin_time_nanos[0], 3e9);
+  checkF64("pin time in cycle 1", pin_time_nanos[1], 3e9 + 1e9 / 150e6);
+  checkF64("pin time in cycle 3", pin_time_nanos[3], 3e9 + 3e9 / 150e6);
+  checkF64("pin time after the step", RP2350_pinNanos_get(mcu), SimulationClock_nanos_get(mcu->clock));
+}
+
 int main(void) {
   // cts2c stubs abort() the process; buffered stdout would lose everything up to there.
   setvbuf(stdout, NULL, _IONBF, 0);
@@ -1404,6 +1435,7 @@ int main(void) {
   check_chip_revision();
   check_sio_divider();
   check_mtimecmp_unsigned();
+  check_pin_time();
 
   // ─── save states ──────────────────────────────────────────────────────
   check_state_stream();
