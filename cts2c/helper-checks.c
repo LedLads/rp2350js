@@ -466,6 +466,13 @@ static void check_powman_time(void) {
   checkU32("POWMAN time after 32 ms, high half", RP2350_readUint32(mcu, powman + 0x70), 2);
 }
 
+// ─── SYSINFO CHIP_ID ─────────────────────────────────────────────────────
+static void check_chip_revision(void) {
+  RP2350Options options = {.coreArch = "arm", .loadFirmware = NULL};
+  RP2350* mcu = RP2350_new(&options);
+  checkU32("CHIP_ID of A3 and A4", RP2350_readUint32(mcu, 0x40000000u), 0x30004927u);
+}
+
 // ─── mtimecmp halves must be unsigned ────────────────────────────────────
 // cts2c used to infer number[] as int32_t[], so 0xffffffff (and any low word
 // with bit 31 set) became negative; mtime >= mtimecmp then looked already
@@ -1379,6 +1386,7 @@ int main(void) {
   check_timer_alarm_overflow();
   check_pwm_counter();
   check_powman_time();
+  check_chip_revision();
   check_sio_divider();
   check_mtimecmp_unsigned();
 
