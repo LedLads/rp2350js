@@ -904,6 +904,21 @@ export class RP2350 implements IRPChip {
     }
   }
 
+  clearExclusives(address: Uint32) {
+    if (!this.isArmCore) return;
+    this.armCore0.clearExclusive(address);
+    this.armCore1.clearExclusive(address);
+  }
+
+  /** A store of the current core clears the other core's exclusive monitor, not its own. */
+  private clearOtherExclusive(address: Uint32) {
+    if (this.currentCore === 0) {
+      this.armCore1.clearExclusive(address);
+    } else {
+      this.armCore0.clearExclusive(address);
+    }
+  }
+
   writeUint32(address: Uint32, value: Uint32) {
     address = address >>> 0;
     if (address & 0x3) {
@@ -914,6 +929,7 @@ export class RP2350 implements IRPChip {
         } (core${this.currentCore})`
       );
     }
+    if (this.isArmCore) this.clearOtherExclusive(address);
     if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
       this.sram32[(address - RAM_START_ADDRESS) >>> 2] = value;
       this.invalidateSramDecode(address, 4);
@@ -960,6 +976,7 @@ export class RP2350 implements IRPChip {
   }
 
   writeUint8(address: Uint32, value: Uint32) {
+    if (this.isArmCore) this.clearOtherExclusive(address);
     if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
       this.sram[address - RAM_START_ADDRESS] = value;
       this.invalidateSramDecode(address, 1);
@@ -1005,6 +1022,7 @@ export class RP2350 implements IRPChip {
     // we assume that addess is 16-bit aligned.
     // Ideally we should generate a fault if not!
 
+    if (this.isArmCore) this.clearOtherExclusive(address);
     if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
       this.sram16[(address - RAM_START_ADDRESS) >>> 1] = value;
       this.invalidateSramDecode(address, 2);

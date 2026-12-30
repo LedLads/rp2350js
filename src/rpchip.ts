@@ -61,6 +61,12 @@ export interface IRPChip {
    */
   takeXipStall(): number;
 
+  /**
+   * Called for a write that no core made (DMA): clears the cores' exclusive monitors
+   * (LDREX/STREX) that cover the address. RP2040 has none and implements it as a no-op.
+   */
+  clearExclusives(address: number): void;
+
   readonly usbDPRAM: Uint8Array;
   readonly usbDPRAMView: DataView;
 

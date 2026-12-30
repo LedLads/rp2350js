@@ -15,7 +15,7 @@
  * Reference: ARMv8-M Architecture Reference Manual §A6.3 (Thumb-32 encodings)
  */
 
-import { CortexM33Core, LATE_FLAGS, NO_DCP_REG, NO_PENDING_FAULT } from './core';
+import { CortexM33Core, LATE_FLAGS, NO_DCP_REG, NO_EXCLUSIVE, NO_PENDING_FAULT } from './core';
 import { conditionPassed } from './conditions';
 import { fpuExecute } from './execute-fpu';
 import { testTarget } from './security-attribution';
@@ -273,7 +273,7 @@ export function executeThumb32(
     // DSB/DMB/ISB/CLREX/NOP.W: hw0 = 0xf3bf.
     if (hw0 === 0xf3bf) {
       const op2 = (hw1 >>> 4) & 0xf;
-      if (op2 === 0x2) core.exclusiveOpen = false; // CLREX
+      if (op2 === 0x2) core.exclusiveGranule = NO_EXCLUSIVE; // CLREX
       if (op2 <= 0x2) return 1; // NOP/YIELD/CLREX
       if (op2 >= 0x4 && op2 <= 0x6) return 2; // DSB/DMB/ISB
       return -1;
@@ -362,13 +362,11 @@ export function executeThumb32(
       // into the general LDRD/STRD decode below. Verified against
       // `arm-none-eabi-as -march=armv8-m.main` for all sub-forms.
       //
-      // We don't model the ARM exclusive-access monitor (no real inter-core
-      // contention happens within a single JS-stepped core, and we never
-      // yield between a *EX load and its matching store), so LDREX*/LDAEX*
-      // are treated as plain loads and STREX*/STLEX* always succeed (status
-      // 0) and perform the store — CLREX is a no-op. LDA*/STL* (non-exclusive
-      // acquire/release) are plain loads/stores; we don't model memory
-      // ordering since execution is single-threaded and synchronous.
+      // The other core can run between a *EX load and its matching store, so the
+      // loads tag their address and the stores check it (see storeExclusive()).
+      // LDA*/STL* (non-exclusive acquire/release) are plain loads/stores; we
+      // don't model memory ordering since execution is single-threaded and
+      // synchronous.
       const op1 = (hw0 >>> 4) & 0xf;
       const rn = hw0 & 0xf;
       const base = regs.r[rn] >>> 0;
@@ -376,7 +374,7 @@ export function executeThumb32(
         // LDREX Rt, [Rn] (plain word, imm8 fixed at 0).
         const rt = (hw1 >>> 12) & 0xf;
         regs.r[rt] = core.chip.readUint32(base) >>> 0;
-        core.exclusiveOpen = true;
+        core.setExclusive(base);
         return 2;
       }
       if (op1 === 0x4) {
@@ -422,7 +420,7 @@ export function executeThumb32(
             regs.r[rt] = core.chip.readUint32(base) >>> 0;
         }
         if (subOp === 0x4 || subOp === 0x5 || subOp === 0xc || subOp === 0xd || subOp === 0xe) {
-          core.exclusiveOpen = true;
+          core.setExclusive(base);
         }
         return 2;
       }
@@ -1135,12 +1133,12 @@ function storeSized(core: CortexM33Core, addr: number, size: number, value: numb
   else core.chip.writeUint32(addr, value);
 }
 
-// STREX family: the store only happens while the local monitor is in the exclusive state (set by
-// an earlier load-exclusive); the monitor is open again afterwards. Returns the status register
+// STREX family: the store only happens while the granule of `addr` is still tagged by an earlier
+// load-exclusive of this core; the monitor is open again afterwards. Returns the status register
 // value (0 success, 1 failure).
 function storeExclusive(core: CortexM33Core, addr: number, size: number, value: number): number {
-  const succeeded = core.exclusiveOpen;
-  core.exclusiveOpen = false;
+  const succeeded = core.exclusiveGranule === (addr & ~0xf);
+  core.exclusiveGranule = NO_EXCLUSIVE;
   if (!succeeded) return 1;
   storeSized(core, addr, size, value);
   return 0;

@@ -111,6 +111,9 @@ export class RP2040 implements IRPChip {
   takeXipStall() {
     return 0;
   }
+  /** The Cortex-M0+ has no exclusive accesses. */
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  clearExclusives(address: number) {}
 
   readonly usbDPRAM = new Uint8Array(4 * KB);
   readonly usbDPRAMView = new DataView(this.usbDPRAM.buffer);
