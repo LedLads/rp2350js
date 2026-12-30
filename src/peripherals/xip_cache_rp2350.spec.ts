@@ -10,6 +10,9 @@ const QMI_RX = QMI + 0x08;
 const QMI_M0_TIMING = QMI + 0x0c;
 const QMI_M0_RFMT = QMI + 0x10;
 const QMI_M0_RCMD = QMI + 0x14;
+const QMI_M1_TIMING = QMI + 0x20;
+const QMI_M1_RFMT = QMI + 0x24;
+const QMI_M1_WFMT = QMI + 0x2c;
 const QMI_ATRANS1 = QMI + 0x38;
 const SS_CTRL = 0x40030000 + 0x1c; // GPIO_QSPI_SS_CTRL
 const NOPUSH = 0x100000;
@@ -91,6 +94,33 @@ describe('RP2350 XIP cache timing model', () => {
     expect(chip.readUint32(QMI_M0_TIMING)).toBe(0x40000002);
     const header = (6 + 2 + 4) * 2 + 10;
     expect(cost(CACHED + 0x5000)).toBe(header + 8 * 2 * 2 + DATA_TRANSFER);
+  });
+
+  it('charges uncached writes by M1_WFMT, reads by M1_RFMT', () => {
+    const { chip, cost } = setup();
+    const writeCost = (address: number) => {
+      const before = chip.core[0].getCycles();
+      chip.writeUint32(address, 0);
+      return chip.core[0].getCycles() - before;
+    };
+    // A PSRAM as the Pico SDK sets it up: quad throughout, 8-bit prefix, 24 dummy bits for
+    // reads and none for writes, CLKDIV 2, RXDELAY 1
+    const quad = (1 << 12) | (2 << 8) | (2 << 6) | (2 << 4) | (2 << 2) | 2;
+    chip.writeUint32(QMI_M1_TIMING, 0x40000102);
+    chip.writeUint32(QMI_M1_RFMT, quad | (6 << 16));
+    chip.writeUint32(QMI_M1_WFMT, quad);
+    const PSRAM = UNCACHED + 0x1000000;
+    const data = 4 * 2 * 2 + DATA_TRANSFER;
+    const readHeader = (2 + 6 + 6) * 2 + 1 + 10;
+    const writeHeader = (2 + 6) * 2 + 10;
+    expect(cost(PSRAM)).toBe(readHeader + data);
+    expect(writeCost(PSRAM + 0x100)).toBe(writeHeader + data);
+    // Writes chain with writes only
+    expect(writeCost(PSRAM + 0x104)).toBe(data);
+    expect(cost(PSRAM + 0x108)).toBe(readHeader + data);
+    expect(writeCost(PSRAM + 0x10c)).toBe(writeHeader + data);
+    // A write that misses the cache fills its line, which is a read
+    expect(writeCost(CACHED + 0x1000200)).toBe(readHeader + 8 * 2 * 2 + DATA_TRANSFER);
   });
 
   it('QMI XIP registers read back their reset values', () => {
