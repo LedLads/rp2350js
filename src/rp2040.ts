@@ -702,6 +702,13 @@ export class RP2040 implements IRPChip {
   readonly pioActivePios = new Array<RPPIO>(2);
   pioActivePioCount = 0;
 
+  // The state machines never lag behind.
+  // eslint-disable-next-line @typescript-eslint/no-empty-function
+  catchUpPios() {}
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-empty-function
+  catchUpPio(pio: number, machine: number) {}
+
   updatePioActiveLists() {
     let smCount = 0;
     let pioCount = 0;

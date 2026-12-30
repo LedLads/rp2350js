@@ -15,6 +15,7 @@ const SET_PINS = (value: number, delay = 0) => 0xe000 | (delay << 8) | value;
 
 describe.each([
   ['RP2350', () => new RP2350(), 0x10, 0x30],
+  ['RP2350 with pioSkipIdle', () => new RP2350({ pioSkipIdle: true }), 0x10, 0x30],
   ['RP2040', () => new RP2040(), 0x10, 0x20],
 ] as const)('time of pin changes on the %s', (_name, create, sioOut, sioOe) => {
   let chip: RP2350 | RP2040;

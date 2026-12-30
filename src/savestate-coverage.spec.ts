@@ -283,6 +283,9 @@ const CONSTANT_FIELDS: Record<string, string[]> = {
   // A host-side timer handle from the old run() API that nothing sets any more; and the
   // flag changes of one cycle, which the RP2350 applies before its cycle loop returns.
   RPPIO: ['runTimer', 'irqDeferred', 'irqNext'],
+  // For RP2350Options.pioSkipIdle: positions on a counter of the chip, which has caught up
+  // when a state is made.
+  StateMachine: ['cyclesDone', 'nextStep'],
   // Board wiring the host sets once (per-board crystal), not runtime state; pioCycle is 0
   // except while stepPios runs.
   RP2040: ['xoscFreq', 'roscFreq', 'pioCycle'],
@@ -301,6 +304,8 @@ const CONSTANT_FIELDS: Record<string, string[]> = {
     'watchdogResetPending',
     'coreResetPending',
     'pioCycle',
+    'pioNow',
+    'pioNextStep',
   ],
   // flashBusyTiming is an option the chip copies in from RP2350Options at construction; the
   // others only decide whether to log the flash timing warning, which a restore checks again.
