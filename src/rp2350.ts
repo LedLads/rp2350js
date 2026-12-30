@@ -1235,6 +1235,19 @@ export class RP2350 implements IRPChip {
     this.pioActivePioCount = pioCount;
   }
 
+  /** Number of the cycle that stepPios() runs, 0 outside of it; see pinNanos. */
+  private pioCycle = 0;
+
+  /**
+   * For GPIO listeners: the time of the change they are told about. The clock moves on only
+   * after all cycles of an instruction, but the state machines change their pins in each of
+   * them. Changes in one cycle, also of different PIO blocks, have the same time.
+   */
+  get pinNanos(): Float64 {
+    const cycleNanos: Float64 = 1e9 / this.clkSys;
+    return this.clock.nanos + this.pioCycle * cycleNanos;
+  }
+
   // Split from stepThings to keep the "no PIO running" path cheap.
   stepPios(cycles: number) {
     const pio0 = this.pio[0];
@@ -1244,6 +1257,7 @@ export class RP2350 implements IRPChip {
     pio1.irqDeferred = true;
     pio2.irqDeferred = true;
     for (let cycle = 0; cycle < cycles; cycle++) {
+      this.pioCycle = cycle;
       for (let i = 0; i < this.pioActiveSmCount; i++) {
         this.pioActiveSms[i].step();
       }
@@ -1254,6 +1268,7 @@ export class RP2350 implements IRPChip {
         this.applyPioIrqs();
       }
     }
+    this.pioCycle = 0;
     pio0.irqDeferred = false;
     pio1.irqDeferred = false;
     pio2.irqDeferred = false;
